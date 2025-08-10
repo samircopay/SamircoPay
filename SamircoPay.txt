@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Samirco Pay - Transfer Records</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root{--accent:#0078d7;--danger:#dc3545;--success:#28a745}
+  body{font-family:Tahoma, Arial, sans-serif;max-width:900px;margin:18px auto;padding:18px;background:#f7f9fb;color:#111}
+  h1{text-align:center;margin-bottom:12px}
+  .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;align-items:start}
+  label{font-weight:600;margin-bottom:6px;display:block}
+  input[type="text"],input[type="number"],input[type="date"],select{
+    width:100%;padding:8px;border:1px solid #ccc;border-radius:6px;font-size:14px;box-sizing:border-box;background:#fff
+  }
+  .controls{margin-top:12px;display:flex;gap:10px;flex-wrap:wrap}
+  button{padding:8px 12px;border-radius:8px;border:0;cursor:pointer;font-weight:700}
+  button.primary{background:var(--accent);color:#fff}
+  button.ghost{background:#fff;border:1px solid #ccc}
+  button.warn{background:var(--danger);color:#fff}
+  table{width:100%;border-collapse:collapse;margin-top:18px;background:#fff;border-radius:6px;overflow:hidden}
+  th,td{text-align:center;padding:8px;border-bottom:1px solid #eee;font-size:13px}
+  th{background:#f2f6fb;font-weight:700}
+  .actions button{padding:6px 8px;margin:2px}
+  /* invoice print page styles */
+  .invoiceWrap{width:80mm;padding:10px;font-family:Tahoma, Arial;direction:rtl}
+  .invoiceWrap .center{text-align:center}
+  .small{font-size:12px}
+  @media print{
+    body>*:not(.printOnly) { display:none !important; }
+  }
+</style>
+</head>
+<body>
+
+<h1>Samirco Pay - Transfer Records</h1>
+
+<div class="grid" style="align-items:flex-end;">
+  <div>
+    <label for="type">Transaction Type</label>
+    <select id="type" onchange="handleTypeChange()">
+      <option value="">-- Select transaction type --</option>
+      <option value="Receive Cash & Send InstaPay">Receive Cash & Send InstaPay</option>
+      <option value="Receive InstaPay & Give Cash">Receive InstaPay & Give Cash</option>
+      <option value="Transfer to Personal Account">Transfer to Personal Account</option>
+      <option value="Transfer from Personal Account">Transfer from Personal Account</option>
+    </select>
+  </div>
+
+  <div>
+    <label for="date">Date</label>
+    <input type="date" id="date">
+  </div>
+
+  <div>
+    <label for="from">From (name / account)</label>
+    <input type="text" id="from" placeholder="Sender name or account number">
+  </div>
+
+  <div>
+    <label for="to">To (name / account)</label>
+    <input type="text" id="to" placeholder="Receiver name or account number">
+  </div>
+
+  <div>
+    <label for="amount">Amount (EGP)</label>
+    <input type="number" id="amount" step="0.01" placeholder="0.00">
+  </div>
+</div>
+
+<div class="controls">
+  <button class="primary" onclick="addRecord()">Add Record</button>
+  <button class="ghost" onclick="exportCSV()">Export CSV</button>
+  <button class="ghost" onclick="exportJSON()">Export JSON</button>
+  <button class="ghost" onclick="importJSON()">Import JSON</button>
+  <button class="warn" onclick="clearAll()">Clear All</button>
+</div>
+
+<table id="recordsTable" aria-live="polite">
+  <thead>
+    <tr>
+      <th>ID</th>
+      <th>Type</th>
+      <th>From</th>
+      <th>To</th>
+      <th>Amount</th>
+      <th>Total Transfers</th>
+      <th>Date</th>
+      <th>Actions</th>
+    </tr>
+  </thead>
+  <tbody></tbody>
+  <tfoot>
+    <tr>
+      <td colspan="5" style="text-align:right; font-weight:bold;">Total Transfers:</td>
+      <td id="totalTransfersFooter" style="font-weight:bold;">0.00</td>
+      <td colspan="2"></td>
+    </tr>
+  </tfoot>
+</table>
+
+<!-- Hidden invoice container used for printing -->
+<div id="invoiceWindow" class="hidden printOnly" style="display:none;"></div>
+
+<script>
+/* Utility: convert western digits to Arabic-Indic digits */
+function toArabicNumbers(str){
+  const en='0123456789';
+  const ar=['٠','١','٢','٣','٤','٥','٦','٧','٨','٩'];
+  return String(str).replace(/\d/g, d => ar[en.indexOf(d)]);
+}
+
+/* type translations for Arabic invoice */
+const typeTranslations = {
+  "Receive Cash & Send InstaPay": "استلام نقدي وتحويل لحظي",
+  "Receive InstaPay & Give Cash": "استلام تحويل انستا وتسليم نقدي",
+  "Transfer to Personal Account": "تحويل من الشركة لحساب شخصي",
+  "Transfer from Personal Account": "تحويل من حساب شخصي للعميل"
+};
+
+/* preset account number */
+const FIXED_ACCOUNT = "113056410001";
+
+/* storage */
+let records = JSON.parse(localStorage.getItem('records') || '[]');
+let idCounter = records.length ? Math.max(...records.map(r=>r.id))+1 : 1;
+
+/* init date to today */
+document.getElementById('date').valueAsDate = new Date();
+
+/* render existing */
+renderTable();
+
+/* handle type change -> autofill read-only behavior */
+function handleTypeChange(){
+  const type = document.getElementById('type').value;
+  const fromEl = document.getElementById('from');
+  const toEl = document.getElementById('to');
+
+  if(type === 'Transfer to Personal Account'){
+    fromEl.value = FIXED_ACCOUNT;
+    fromEl.readOnly = true;
+    fromEl.dataset.autofill = "true";
+  } else {
+    if(fromEl.dataset.autofill === "true"){
+      fromEl.value = "";
+      delete fromEl.dataset.autofill;
+    }
+    fromEl.readOnly = false;
+  }
+
+  if(type === 'Receive InstaPay & Give Cash'){
+    toEl.value = FIXED_ACCOUNT;
+    toEl.readOnly = true;
+    toEl.dataset.autofill = "true";
+  } else {
+    if(toEl.dataset.autofill === "true"){
+      toEl.value = "";
+      delete toEl.dataset.autofill;
+    }
+    toEl.readOnly = false;
+  }
+}
+
+/* add record */
+function addRecord(){
+  const type = document.getElementById('type').value.trim();
+  const from = document.getElementById('from').value.trim();
+  const to = document.getElementById('to').value.trim();
+  const amount = parseFloat(document.getElementById('amount').value);
+  const date = document.getElementById('date').value;
+
+  if(!type){ return alert('Please select a transaction type.'); }
+  if(!from && !to){ return alert('Please enter at least From or To.'); }
+  if(isNaN(amount) || amount <= 0){ return alert('Please enter a valid amount.'); }
+  if(!date){ return alert('Please select a date.'); }
+
+  const rec = { id: idCounter++, type, from, to, amount: amount.toFixed(2), date };
+  records.push(rec);
+  localStorage.setItem('records', JSON.stringify(records));
+  renderTable();
+
+  // reset form (keep date default to today)
+  document.getElementById('type').value = '';
+  document.getElementById('from').value = '';
+  document.getElementById('from').readOnly = false;
+  delete document.getElementById('from').dataset.autofill;
+  document.getElementById('to').value = '';
+  document.getElementById('to').readOnly = false;
+  delete document.getElementById('to').dataset.autofill;
+  document.getElementById('amount').value = '';
+  document.getElementById('date').valueAsDate = new Date();
+}
+
+/* render table */
+function renderTable(){
+  const tbody = document.querySelector('#recordsTable tbody');
+  tbody.innerHTML = '';
+
+  // حساب مجموع مبالغ "Transfer to Personal Account"
+  const totalTransfers = records
+    .filter(r => r.type === 'Transfer to Personal Account')
+    .reduce((sum, r) => sum + parseFloat(r.amount), 0)
+    .toFixed(2);
+
+  records.forEach(r => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${r.id}</td>
+      <td>${escapeHtml(r.type)}</td>
+      <td>${escapeHtml(r.from||'-')}</td>
+      <td>${escapeHtml(r.to||'-')}</td>
+      <td>${r.amount}</td>
+      <td>-</td>
+      <td>${formatDateForTable(r.date)}</td>
+      <td class="actions">
+        <button onclick="printInvoice(${r.id}, 'ar')">Print (AR)</button>
+        <button onclick="printInvoice(${r.id}, 'en')">Print (EN)</button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+  });
+
+  // عرض المجموع في Footer
+  const footerCell = document.getElementById('totalTransfersFooter');
+  if(footerCell){
+    footerCell.textContent = totalTransfers;
+  }
+}
+
+/* export CSV */
+function exportCSV(){
+  let csv = 'ID,Type,From,To,Amount,Date\n';
+  records.forEach(r => {
+    const row = [
+      r.id,
+      `"${r.type.replace(/"/g, '""')}"`,
+      `"${r.from.replace(/"/g, '""')}"`,
+      `"${r.to.replace(/"/g, '""')}"`,
+      r.amount,
+      r.date
+    ].join(',');
+    csv += row + '\n';
+  });
+  const blob = new Blob([csv], {type:'text/csv;charset=utf-8;'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'samirco_records.csv';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/* export JSON */
+function exportJSON(){
+  const dataStr = JSON.stringify(records, null, 2);
+  const blob = new Blob([dataStr], {type: 'application/json'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'samirco_records.json';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/* import JSON */
+function importJSON(){
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'application/json';
+
+  input.onchange = e => {
+    const file = e.target.files[0];
+    if(!file) return;
+
+    const reader = new FileReader();
+    reader.onload = event => {
+      try {
+        const importedRecords = JSON.parse(event.target.result);
+        if(!Array.isArray(importedRecords)) throw new Error('Invalid format');
+
+        // Optional: validate each record structure here if needed
+
+        records = importedRecords;
+        // update idCounter to avoid id duplication
+        idCounter = records.length ? Math.max(...records.map(r => r.id)) + 1 : 1;
+
+        localStorage.setItem('records', JSON.stringify(records));
+        renderTable();
+
+        alert('Records imported successfully!');
+      } catch(err) {
+        alert('Failed to import JSON: ' + err.message);
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  input.click();
+}
+
+/* clear all */
+function clearAll(){
+  if(confirm('Are you sure you want to clear all records?')){
+    records = [];
+    idCounter = 1;
+    localStorage.removeItem('records');
+    renderTable();
+  }
+}
+
+/* print invoice - language: 'ar' or 'en' */
+function printInvoice(id, lang){
+  const r = records.find(x => x.id === id);
+  if(!r) return alert('Record not found');
+
+  const companyNameAr = 'سميركو باي';
+  const taxIdEn = '764-561-898';
+  const taxIdAr = toArabicNumbers('764-561-898');
+
+  let dateDisplayEn = formatDateEn(r.date);
+  let dateDisplayAr = formatDateAr(r.date);
+
+  const typeAr = typeTranslations[r.type] || r.type;
+
+  let html = '';
+  if(lang === 'ar'){
+    html = `
+      <html dir="rtl">
+      <head>
+        <meta charset="utf-8">
+        <title>فاتورة</title>
+        <style>
+          body{font-family:Tahoma, Arial;direction:rtl;padding:10px}
+          .invoice{width:80mm}
+          .center{text-align:center}
+          .small{font-size:12px}
+          .bold{font-weight:700}
+        </style>
+      </head>
+      <body>
+        <div class="invoice">
+          <div class="center">
+            <h2>${companyNameAr}</h2>
+            <div class="small bold">الرقم الضريبي: ${taxIdAr}</div>
+          </div>
+          <hr>
+          <p><span class="bold">نوع العملية: </span> ${escapeHtml(typeAr)}</p>
+          <p><span class="bold">من: </span> ${escapeHtml(r.from || '-')}</p>
+          <p><span class="bold">إلى: </span> ${escapeHtml(r.to || '-')}</p>
+          <p><span class="bold">المبلغ: </span> ${toArabicNumbers(r.amount)} ج.م</p>
+          <p><span class="bold">التاريخ: </span> ${dateDisplayAr}</p>
+          <br><br>
+          <div class="center bold">التوقيع والختم: _______________________</div>
+        </div>
+      </body>
+      </html>
+    `;
+  } else {
+    html = `
+      <html>
+      <head>
+        <meta charset="utf-8">
+        <title>Invoice</title>
+        <style>
+          body{font-family:Tahoma, Arial;padding:10px;direction:ltr}
+          .invoice{width:210mm;max-width:500px}
+          .center{text-align:center}
+          .bold{font-weight:700}
+        </style>
+      </head>
+      <body>
+        <div class="invoice">
+          <div class="center">
+            <h2>Samirco Pay</h2>
+            <div class="bold">Tax ID: ${taxIdEn}</div>
+          </div>
+          <hr>
+          <p><span class="bold">Transaction Type: </span> ${escapeHtml(r.type)}</p>
+          <p><span class="bold">From: </span> ${escapeHtml(r.from || '-')}</p>
+          <p><span class="bold">To: </span> ${escapeHtml(r.to || '-')}</p>
+          <p><span class="bold">Amount: </span> ${r.amount} EGP</p>
+          <p><span class="bold">Date: </span> ${dateDisplayEn}</p>
+          <br><br>
+          <div class="center bold">Signature & Stamp: _______________________</div>
+        </div>
+      </body>
+      </html>
+    `;
+  }
+
+  const w = window.open('', '_blank');
+  w.document.write(html);
+  w.document.close();
+  w.focus();
+  setTimeout(()=>{ w.print(); w.close(); }, 250);
+}
+
+/* helpers */
+function formatDateEn(dateStr){
+  const d = new Date(dateStr);
+  if(isNaN(d)) return dateStr;
+  const mm = String(d.getMonth()+1).padStart(2,'0');
+  const dd = String(d.getDate()).padStart(2,'0');
+  const yyyy = d.getFullYear();
+  return `${mm}/${dd}/${yyyy}`;
+}
+function formatDateAr(dateStr){
+  const d = new Date(dateStr);
+  if(isNaN(d)) return dateStr;
+  const dd = String(d.getDate()).padStart(2,'0');
+  const mm = String(d.getMonth()+1).padStart(2,'0');
+  const yyyy = d.getFullYear();
+  return toArabicNumbers(`${dd}-${mm}-${yyyy}`);
+}
+function formatDateForTable(dateStr){
+  return dateStr;
+}
+function escapeHtml(text){
+  if(text === null || text === undefined) return '';
+  return String(text)
+    .replace(/&/g,'&amp;')
+    .replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;')
+    .replace(/'/g,'&#039;');
+}
+</script>
+
+</body>
+</html>
